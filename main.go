@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 )
 
 func dot(a, b []float32) float32 {
@@ -16,7 +17,15 @@ func dot(a, b []float32) float32 {
 }
 
 func main() {
-	ctx := context.Background()
+	if len(os.Args) != 3 {
+		log.Fatal(`usage: go run . <file.md> "<question>"`)
+	}
+	if err := run(context.Background(), os.Args[1], os.Args[2]); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(ctx context.Context, file, question string) error {
 	client := &Ollama{
 		BaseURL:    "http://localhost:11434",
 		EmbedModel: "nomic-embed-text",
@@ -25,16 +34,51 @@ func main() {
 	docs := &OllamaEmbedder{Client: client, Prefix: "search_document: "}
 	queries := &OllamaEmbedder{Client: client, Prefix: "search_query: "}
 
-	texts := []string{"Setup instructions", "Banana Bread recipe"}
-	dv, err := docs.Embed(ctx, texts)
+	// file -> chunks
+	f, err := os.Open(file)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	qv, err := queries.Embed(ctx, []string{"How do I install it?"})
+	defer f.Close()
+	chunks, err := Chunks(f, 1500)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	for i, t := range texts {
-		fmt.Printf("%.3f %s\n", dot(qv[0], dv[i]), t)
+
+	// chunks -> vectors
+	texts := make([]string, len(chunks))
+	for i, c := range chunks {
+		texts[i] = c.Heading + "\n" + c.Text
 	}
+	vecs, err := docs.Embed(ctx, texts)
+	if err != nil {
+		return err
+	}
+
+	// store/save/load
+	store := &Store{Model: client.EmbedModel}
+	if err := store.Add(chunks, vecs); err != nil {
+		return err
+	}
+	if err := store.Save("index.gob"); err != nil {
+		return err
+	}
+	store, err = LoadStore("index.gob", client.EmbedModel)
+	if err != nil {
+		return err
+	}
+
+	// question -> best chunks
+	qv, err := queries.Embed(ctx, []string{question})
+	if err != nil {
+		return err
+	}
+	hits, err := store.Search(qv[0], 4)
+	if err != nil {
+		return err
+	}
+	for _, h := range hits {
+		fmt.Printf("%.3f [%d] %s\n", h.Score, h.Chunk.ID, h.Chunk.Heading)
+	}
+	return nil
 }

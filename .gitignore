@@ -1,0 +1,4 @@
+# local mds for testing
+*.md
+# local index context
+*.gob
