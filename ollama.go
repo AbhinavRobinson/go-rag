@@ -42,3 +42,38 @@ func (o *Ollama) post(ctx context.Context, path string, body any) (*http.Respons
 	}
 	return resp, nil
 }
+
+type OllamaEmbedder struct {
+	Client *Ollama
+	Prefix string // "search_document: " or "search_query: "
+}
+
+var _ Embedder = (*OllamaEmbedder)(nil)
+
+func (e *OllamaEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	input := make([]string, len(texts))
+	for i, t := range texts {
+		input[i] = e.Prefix + t
+	}
+
+	resp, err := e.Client.post(ctx, "/api/embed", map[string]any{
+		"model":    e.Client.EmbedModel,
+		"input":    input,
+		"truncate": false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var out struct {
+		Embeddings [][]float32 `json:"embeddings"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode embeddings: %w", err)
+	}
+	if len(out.Embeddings) != len(texts) {
+		return nil, fmt.Errorf("go %d embeddings for %d texts", len(out.Embeddings), len(texts))
+	}
+	return out.Embeddings, nil
+}
