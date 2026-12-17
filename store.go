@@ -23,6 +23,14 @@ type Hit struct {
 	Score float32
 }
 
+func dot(a, b []float32) float32 {
+	var sum float32
+	for i := range a {
+		sum += a[i] * b[i]
+	}
+	return sum
+}
+
 func (s *Store) Add(chunks []Chunk, vecs [][]float32) error {
 	if len(chunks) != len(vecs) {
 		return fmt.Errorf("%d chunks but %d vectors", len(chunks), len(vecs))

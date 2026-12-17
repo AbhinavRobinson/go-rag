@@ -17,6 +17,7 @@ type Ollama struct {
 	BaseURL    string
 	EmbedModel string
 	HTTP       *http.Client
+	ChatModel  string
 }
 
 func (o *Ollama) post(ctx context.Context, path string, body any) (*http.Response, error) {
