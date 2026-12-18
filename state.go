@@ -28,6 +28,7 @@ type State struct {
 	Generations int
 	Relevant    bool
 	Cited       bool
+	Ungrounded  []string // set by check_output: names/numbers in the answer that are not in the context
 
 	Trace []Step
 }

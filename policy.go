@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type Policy struct {
@@ -16,7 +19,8 @@ type Policy struct {
 	MaxRewrites      int      `json:"max_rewrites"`    // corrective-RAG loop limit
 	MaxGenerations   int      `json:"max_generations"` // answer retries for missing citations
 	MaxSteps         int      `json:"max_steps"`       // graph recursion limit
-	DenyPhrases      []string `json:"deny_phrases"`    // prompt-injection phrases
+	DenyPhrases      []string `json:"deny_phrases"`
+	GroundingIgnore  []string `json:"grounding_ignore"` // capitalized filler words models use, e.g. "Section", "Notes"    // prompt-injection phrases
 }
 
 func LoadPolicy(path string) (*Policy, error) {
@@ -109,9 +113,13 @@ func redact(text string) string {
 	})
 }
 
-func cited(answer string, nHits int) bool {
+func saysIDK(answer string) bool {
 	lower := strings.ToLower(answer)
-	if strings.Contains(lower, "i don't know") || strings.Contains(lower, "i don’t know") {
+	return strings.Contains(lower, "i don't know") || strings.Contains(lower, "i don’t know")
+}
+
+func cited(answer string, nHits int) bool {
+	if saysIDK(answer) {
 		return true
 	}
 	matches := citeRe.FindAllStringSubmatch(answer, -1)
@@ -125,4 +133,46 @@ func cited(answer string, nHits int) bool {
 		}
 	}
 	return true
+}
+
+// factRe finds the parts of an answer a model is most likely to make up: names and numbers.
+var factRe = regexp.MustCompile(`\p{Lu}[\p{L}\p{N}'’-]*|\d[\d.,]*`)
+
+// ungrounded returns the capitalized words and numbers in the answer that appear
+// nowhere in the question or the retrieved chunks. "Lima [1]" fails when no chunk says Lima.
+// shortcut: lexical check only, it misses wrong claims built from words in the context; upgrade to an NLI/LLM grader on a bigger model.
+func ungrounded(answer, question string, hits []Hit, ignore []string) []string {
+	var b strings.Builder
+	b.WriteString(question)
+	for _, h := range hits {
+		b.WriteString("\n" + h.Chunk.Heading + "\n" + h.Chunk.Text)
+	}
+	known := strings.ToLower(b.String())
+
+	text := citeRe.ReplaceAllString(answer, "") // [1] is not a fact
+	var missing []string
+	for _, loc := range factRe.FindAllStringIndex(text, -1) {
+		word := strings.TrimRight(text[loc[0]:loc[1]], ".,'’-")
+		first, _ := utf8.DecodeRuneInString(word)
+		switch {
+		case utf8.RuneCountInString(word) < 2: // "I", "A", single digits
+			continue
+		case unicode.IsUpper(first) && startsSentence(text[:loc[0]]): // "The", "Based", bullet starts
+			continue
+		}
+		lower := strings.ToLower(word)
+		if slices.ContainsFunc(ignore, func(w string) bool { return strings.EqualFold(w, lower) }) {
+			continue
+		}
+		if !strings.Contains(known, lower) && !slices.Contains(missing, word) {
+			missing = append(missing, word)
+		}
+	}
+	return missing
+}
+
+// startsSentence: nothing but Markdown or quotes between the last sentence end and here.
+func startsSentence(before string) bool {
+	before = strings.TrimRight(before, " \t*_#>-\"'“‘(`")
+	return before == "" || strings.ContainsAny(before[len(before)-1:], ".!?:\n")
 }

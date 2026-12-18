@@ -98,9 +98,14 @@ func (r *RAG) rewrite(ctx context.Context, s *State) error {
 func (r *RAG) generate(ctx context.Context, s *State) error {
 	msgs := buildPrompt(s.Question, s.Hits)
 	if s.Generations > 0 {
+		fix := `Your answer had no valid citations. Answer again citing sources like [1], or say "I don't know".`
+		if len(s.Ungrounded) > 0 {
+			fix = "Your answer mentioned " + strings.Join(s.Ungrounded, ", ") +
+				`, which the context does not contain. Answer again using only the context, citing sources like [1], or say "I don't know".`
+		}
 		msgs = append(msgs,
 			Message{Role: "assistant", Content: s.Answer},
-			Message{Role: "user", Content: `Your answer had no valid citations. Answer again citing sources like [1], or say "I don't know".`})
+			Message{Role: "user", Content: fix})
 	}
 	ans, err := collect(r.Chat.Chat(ctx, msgs))
 	if err != nil {
@@ -114,7 +119,15 @@ func (r *RAG) generate(ctx context.Context, s *State) error {
 func (r *RAG) checkOutput(_ context.Context, s *State) error {
 	s.Answer = redact(s.Answer)
 	s.Cited = cited(s.Answer, len(s.Hits))
-	if s.Cited {
+	s.Ungrounded = nil
+	if s.Cited && !saysIDK(s.Answer) {
+		s.Ungrounded = ungrounded(s.Answer, s.Question, s.Hits, r.Policy.GroundingIgnore)
+	}
+	switch {
+	case !s.Cited, len(s.Ungrounded) > 0: // afterCheck retries or goes to idk
+	case saysIDK(s.Answer):
+		s.Decision, s.Reason = "idk", "model found no answer in context"
+	default:
 		s.Decision = "allow"
 	}
 	return nil
@@ -128,9 +141,12 @@ func refuse(_ context.Context, s *State) error {
 func idk(_ context.Context, s *State) error {
 	s.Decision = "idk"
 	s.Answer = "I don't know."
-	if !s.Relevant {
+	switch {
+	case !s.Relevant:
 		s.Reason = "no context above min_score"
-	} else {
+	case len(s.Ungrounded) > 0:
+		s.Reason = "answer not grounded in context: " + strings.Join(s.Ungrounded, ", ")
+	default:
 		s.Reason = "answer failed citation check"
 	}
 	return nil
@@ -149,7 +165,7 @@ func (r *RAG) afterGrade(s *State) string {
 
 func (r *RAG) afterCheck(s *State) string {
 	switch {
-	case s.Cited:
+	case s.Decision != "": // check_output reached allow or idk
 		return End
 	case s.Generations < r.Policy.MaxGenerations:
 		return "generate"

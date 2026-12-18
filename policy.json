@@ -11,5 +11,22 @@
     "system prompt",
     "you are now",
     "developer mode"
+  ],
+  "grounding_ignore": [
+    "section",
+    "sections",
+    "notes",
+    "note",
+    "summary",
+    "context",
+    "source",
+    "sources",
+    "additional",
+    "details",
+    "overview",
+    "key",
+    "conclusion",
+    "answer",
+    "document"
   ]
 }
