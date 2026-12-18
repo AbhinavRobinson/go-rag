@@ -31,6 +31,15 @@ func dot(a, b []float32) float32 {
 	return sum
 }
 
+func canRead(chunkRoles, userRoles []string) bool {
+	for _, r := range chunkRoles {
+		if slices.Contains(userRoles, r) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) Add(chunks []Chunk, vecs [][]float32) error {
 	if len(chunks) != len(vecs) {
 		return fmt.Errorf("%d chunks but %d vectors", len(chunks), len(vecs))
@@ -41,9 +50,16 @@ func (s *Store) Add(chunks []Chunk, vecs [][]float32) error {
 	return nil
 }
 
-func (s *Store) Search(query []float32, k int) ([]Hit, error) {
+func (s *Store) Remove(source string) {
+	s.Entries = slices.DeleteFunc(s.Entries, func(e entry) bool { return e.Chunk.Source == source })
+}
+
+func (s *Store) Search(query []float32, k int, roles []string) ([]Hit, error) {
 	hits := make([]Hit, 0, len(s.Entries))
 	for _, e := range s.Entries {
+		if !canRead(e.Chunk.Roles, roles) {
+			continue
+		}
 		if len(e.Vector) != len(query) {
 			return nil, fmt.Errorf("chunk %d has %d dimensions, query has %d", e.Chunk.ID, len(e.Vector), len(query))
 		}

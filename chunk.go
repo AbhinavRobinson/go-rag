@@ -11,6 +11,8 @@ type Chunk struct {
 	ID      int
 	Heading string // Markdown heading like "A > B"
 	Text    string // "Markdown content"
+	Source  string
+	Roles   []string
 }
 
 type heading struct {

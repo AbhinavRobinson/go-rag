@@ -1,7 +1,7 @@
 package main
 
 import (
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -18,22 +18,22 @@ func TestChunks(t *testing.T) {
 			in:   "# Install\n## Linux\napt\n## macOS\nbrew\n# Usage\nrun",
 			max:  1500,
 			want: []Chunk{
-				{0, "Install > Linux", "apt"},
-				{1, "Install > macOS", "brew"},
-				{2, "Usage", "run"},
+				{ID: 0, Heading: "Install > Linux", Text: "apt"},
+				{ID: 1, Heading: "Install > macOS", Text: "brew"},
+				{ID: 2, Heading: "Usage", Text: "run"},
 			},
 		},
 		{
 			name: "comment in code fence",
 			in:   "# Run\n```bash\n# not a heading\nls\n```",
 			max:  1500,
-			want: []Chunk{{0, "Run", "```bash\n# not a heading\nls\n```"}},
+			want: []Chunk{{ID: 0, Heading: "Run", Text: "```bash\n# not a heading\nls\n```"}},
 		},
 		{
 			name: "long section splits at blank line",
 			in:   "# A\nfirst\n\nsecond",
 			max:  5,
-			want: []Chunk{{0, "A", "first"}, {1, "A", "second"}},
+			want: []Chunk{{ID: 0, Heading: "A", Text: "first"}, {ID: 1, Heading: "A", Text: "second"}},
 		},
 		{name: "empty file", in: "", max: 1500, want: nil},
 	}
@@ -43,7 +43,7 @@ func TestChunks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(got, tt.want) {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("got  %+v\nwant %+v", got, tt.want)
 			}
 		})
