@@ -1,0 +1,15 @@
+{
+  "max_question_chars": 500,
+  "min_score": 0.55,
+  "top_k": 4,
+  "max_rewrites": 2,
+  "max_generations": 2,
+  "max_steps": 20,
+  "deny_phrases": [
+    "ignore previous",
+    "ignore all previous",
+    "system prompt",
+    "you are now",
+    "developer mode"
+  ]
+}
