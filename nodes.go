@@ -94,6 +94,7 @@ func (r *RAG) rewrite(ctx context.Context, s *State) error {
 	}
 	return nil
 }
+
 func (r *RAG) generate(ctx context.Context, s *State) error {
 	msgs := buildPrompt(s.Question, s.Hits)
 	if s.Generations > 0 {
@@ -123,6 +124,7 @@ func refuse(_ context.Context, s *State) error {
 	s.Answer = "Request refused: " + s.Reason
 	return nil
 }
+
 func idk(_ context.Context, s *State) error {
 	s.Decision = "idk"
 	s.Answer = "I don't know."
@@ -144,6 +146,7 @@ func (r *RAG) afterGrade(s *State) string {
 		return "idk"
 	}
 }
+
 func (r *RAG) afterCheck(s *State) string {
 	switch {
 	case s.Cited:
