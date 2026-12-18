@@ -3,18 +3,26 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 )
 
 const (
 	indexPath   = "index.gob"
+	auditPath   = "audit.jsonl"
 	docPrefix   = "search_document: "
 	queryPrefix = "search_query: "
 )
+
+const usage = `usage:
+  rag index [-roles public,hr] <file.md>
+  rag ask [-user alice] [-roles hr] [-policy policy.json] "<question>"`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -25,8 +33,8 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	if len(args) != 2 {
-		return errors.New(`usage: rag index <file.md> | rag ask "<question>"`)
+	if len(args) < 1 {
+		return errors.New(usage)
 	}
 	client := &Ollama{
 		BaseURL:    "http://localhost:11434",
@@ -36,16 +44,51 @@ func run(ctx context.Context, args []string) error {
 	}
 	switch args[0] {
 	case "index":
-		return index(ctx, client, args[1])
+		fs := flag.NewFlagSet("index", flag.ContinueOnError)
+		roles := fs.String("roles", "public", "comma-separated roles allowed to read this file")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New(usage)
+		}
+		return index(ctx, client, fs.Arg(0), splitRoles(*roles))
+
 	case "ask":
-		return ask(ctx, client, args[1])
+		fs := flag.NewFlagSet("ask", flag.ContinueOnError)
+		user := fs.String("user", "anonymous", "who is asking (for the audit log)")
+		roles := fs.String("roles", "", "comma-separated roles of the user")
+		policy := fs.String("policy", "policy.json", "policy file")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New(usage)
+		}
+		u := User{ID: *user, Roles: append(splitRoles(*roles), "public")}
+		return ask(ctx, client, u, *policy, fs.Arg(0))
+
 	default:
-		return fmt.Errorf("unknown command %q", args[0])
+		return fmt.Errorf("unknown command %q\n%s", args[0], usage)
 	}
 }
 
-func index(ctx context.Context, client *Ollama, file string) error {
-	// file -> chunks
+func splitRoles(s string) []string {
+	var out []string
+	for r := range strings.SplitSeq(s, ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func index(ctx context.Context, client *Ollama, file string, roles []string) error {
+	if len(roles) == 0 {
+		return errors.New("index: -roles must name at least one role, or nobody can read the file")
+	}
+	file = filepath.Clean(file)
+
 	f, err := os.Open(file)
 	if err != nil {
 		return err
@@ -56,61 +99,73 @@ func index(ctx context.Context, client *Ollama, file string) error {
 		return err
 	}
 
-	// chunks -> vectors
 	texts := make([]string, len(chunks))
-	for i, c := range chunks {
-		texts[i] = c.Heading + "\n" + c.Text
+	for i := range chunks {
+		chunks[i].Source = file
+		chunks[i].Roles = roles
+		texts[i] = chunks[i].Heading + "\n" + chunks[i].Text
 	}
 
 	docs := &OllamaEmbedder{Client: client, Prefix: docPrefix}
-	vecs, err := docs.Embed(ctx, texts)
+	vecs, err := embedAll(ctx, docs, texts, 32, 4)
 	if err != nil {
 		return err
 	}
 
-	// store/save/load
-	store := &Store{Model: client.EmbedModel}
+	store, err := LoadStore(indexPath, client.EmbedModel)
+	if errors.Is(err, os.ErrNotExist) {
+		store = &Store{Model: client.EmbedModel}
+	} else if err != nil {
+		return err
+	}
+	store.Remove(file)
 	if err := store.Add(chunks, vecs); err != nil {
 		return err
 	}
-	if err := store.Save("index.gob"); err != nil {
+	if err := store.Save(indexPath); err != nil {
 		return err
 	}
-	store, err = LoadStore("index.gob", client.EmbedModel)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("indexed %d chunks\n", len(chunks))
+	fmt.Printf("indexed %d chunks from %s for roles %v\n", len(chunks), file, roles)
 	return nil
 }
 
-func ask(ctx context.Context, client *Ollama, question string) error {
+func ask(ctx context.Context, client *Ollama, u User, policyPath, question string) error {
+	p, err := LoadPolicy(policyPath)
+	if err != nil {
+		return err
+	}
 	store, err := LoadStore(indexPath, client.EmbedModel)
 	if err != nil {
 		return fmt.Errorf("load index (did you run index first?): %w", err)
 	}
 
-	queries := &OllamaEmbedder{Client: client, Prefix: "search_query: "}
-	// question -> best chunks
-	qv, err := queries.Embed(ctx, []string{question})
-	if err != nil {
-		return err
+	r := &RAG{
+		Chat:   client,
+		Embed:  &OllamaEmbedder{Client: client, Prefix: queryPrefix},
+		Store:  store,
+		Policy: p,
 	}
-	hits, err := store.Search(qv[0], 4)
-	if err != nil {
+	g := r.Graph()
+	if err := g.Validate(); err != nil {
 		return err
 	}
 
-	for token, err := range client.Chat(ctx, buildPrompt(question, hits)) {
-		if err != nil {
-			return err
+	s := &State{User: u, Question: question}
+	runErr := g.Run(ctx, s, p.MaxSteps)
+
+	if err := appendAudit(auditPath, newAuditRecord(s, client, runErr)); err != nil {
+		return errors.Join(runErr, fmt.Errorf("write audit: %w", err))
+	}
+	if runErr != nil {
+		return runErr
+	}
+
+	fmt.Println(s.Answer)
+	if s.Decision == "allow" {
+		fmt.Print("\nSources:\n")
+		for i, h := range s.Hits {
+			fmt.Printf("[%d] %.3f %s > %s\n", i+1, h.Score, h.Chunk.Source, h.Chunk.Heading)
 		}
-		fmt.Print(token)
-	}
-
-	fmt.Print("\n\nSources:\n")
-	for i, h := range hits {
-		fmt.Printf("[%d] %.3f %s\n", i+1, h.Score, h.Chunk.Heading)
 	}
 	return nil
 }
