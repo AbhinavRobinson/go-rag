@@ -2,3 +2,4 @@
 *.md
 # local index context
 *.gob
+audit.jsonl

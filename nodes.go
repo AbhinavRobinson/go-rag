@@ -14,7 +14,7 @@ type RAG struct {
 }
 
 func (r *RAG) Graph() *Graph {
-	g := NewGraph("guard input")
+	g := NewGraph("guard_input")
 
 	g.AddNode("guard_input", r.guardInput)
 	g.AddConditionalEdges("guard_input", func(s *State) string {
